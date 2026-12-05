@@ -1,9 +1,7 @@
 # ClassSchedule｜课程表进度条
 > 面向中小学多媒体教室的悬浮课表桌面工具｜MIT License
 
-> 历史版本：**v2.1.6**｜支持 Windows10 / Windows11 x64 及 国产统信系统
-
-> 最新稳定版本：**v3.2.0**｜仅支持 Windows10 / Windows11 x64（其他系统暂未适配）
+> 最新稳定版本：**v3.2.3**｜支持 Windows 10 / Windows 11、统信 UOS、安卓（大屏）
 
 [![Release](https://svg.hamm.cn/gitee.svg?user=matthew-ljm&project=class-schedule&type=release&logo=gitee)](https://gitee.com/matthew-ljm/class-schedule/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue?logo=mit)](LICENSE)
@@ -88,9 +86,9 @@
 |↑ ↓ ← →|键盘微调窗口位置|
 
 ## 📦 系统要求
-- 操作系统：Windows10 / Windows11 **x64**（当前版本暂未适配统信 UOS）
+- 操作系统：Windows 10 / Windows 11、统信 UOS、安卓（大屏）
 - Python运行环境（源码运行）：Python3.10+
-> 新版不支持 Windows7、32位Windows、Linux、macOS；大量依赖Windows原生Win32 API。
+> 新版不支持 Windows7、32位Windows、macOS。
 
 ### Python依赖清单
 ```txt
@@ -183,20 +181,19 @@ GET请求参数 `class_num=班级数字`
 
 ## ⚠️ 重要风险提示
 1. **class-over 自动下课/弹窗提醒插件风险**：若规则中包含进程清理窗口，会批量结束系统进程，**仅限学校多媒体教室/机房公用电脑，家用电脑不建议开启**；务必维护好 `sys_whitelist.txt` 白名单。自定义触发器规则支持手写系统命令（`cmd:` 前缀），会执行本机命令，请仅加载可信规则。
-2. v3.1.1 起目录架构发生重大变更，v2.x 旧版本程序/配置文件不兼容；v3.2.0 可沿用 v3.1.1 配置，但 `custom_class_over_rule` 为空时自动下课不会触发，请在「设置 → 弹窗提醒」中加载默认模板或自行配置规则。
+2. 若 `custom_class_over_rule` 为空，自动下课不会触发，请在「设置 → 弹窗提醒」中加载默认模板或自行配置规则。
 3. 若要真正退出软件，请使用快捷键 `Ctrl + Q`，直接关闭窗口只会被保护器自动重新拉起。
 4. 开机自启依靠Windows计划任务最高权限运行，部分杀毒软件会拦截。
 5. 网络用于NTP校时、云端课表；断网可以完全使用本地课表运行。
 
 ## 📋 版本更新说明
 完整更新日志见 [CHANGELOG](./docs/v3.2.0/CHANGELOG.md)
-> 最新稳定版 v3.2.0（2026‑10‑17）
-> - 新增触发器规则系统与图形化规则编辑器、内置「自动下课」「抢饭提醒」模板、本地课表可视化编辑器、class-over 倒计时与主窗口联动、系统托盘；兼容 v3.1.1 配置，旧自动下课规则需重新加载模板或配置。
+> 最新稳定版 v3.2.3
 
 ## 🤝 贡献指南
 欢迎提交 Issue 反馈BUG、提出功能建议；欢迎提交 Pull Request。
 1. 提交BUG请附上系统版本、软件版本、报错信息。
-2. 代码遵循现有编码风格；UI相关修改需要保证Windows平台兼容性。
+2. 代码遵循现有编码风格；UI相关修改需要保证各受支持平台兼容性。
 
 反馈渠道：
 - 网页反馈：[https://m-code.top/feedback.html](https://m-code.top/feedback.html)
