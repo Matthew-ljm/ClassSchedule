@@ -187,7 +187,7 @@ GET请求参数 `class_num=班级数字`
 5. 网络用于NTP校时、云端课表；断网可以完全使用本地课表运行。
 
 ## 📋 版本更新说明
-完整更新日志见 [CHANGELOG](./docs/v3.2.0/CHANGELOG.md)
+完整更新日志见 [CHANGELOG](./Win/v3.2.3/CHANGELOG.md)
 > 最新稳定版 v3.2.3
 
 ## 🤝 贡献指南
