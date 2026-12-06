@@ -31,7 +31,7 @@
 1. **班级号上限取消**：设置对话框班级号 `SpinBox` 范围由 1-6 放宽至 1-9999，启动读取 `settings` 时的班级号校验从 `max(1, min(6, ...))` 改为仅保留 ≥1 的防御性校验（增加 `int()` 转换容错与异常回退默认值 4），云端请求参数自动使用新设置值
 2. **数字输入框 / 下拉框滚轮误触修复**：新增 `NoWheelSpinBox`（`wheelEvent` 始终 `event.ignore()`）与 `NoWheelComboBox`（下拉收起时忽略滚轮事件、展开时仍允许滚轮滚动列表），设置界面与触发器编辑器的所有数字输入框、下拉框统一替换，防止误触改值
 3. **下拉菜单 / 弹出层时隐时现修复**：GUI 线程新增 200ms 定时器轮询 `QApplication.activePopupWidget()`，当存在 `QComboBox` 下拉或 `QMenu` 弹出层打开时，`top_daemon` 跳过本次置顶周期，避免弹出层被主窗口盖住导致时隐时现
-4. **混合文字渲染缓存**：新增 `render_mixed_cached`，将含 emoji 的混合文字渲染为 `QPixmap` 并按签名缓存，课程表时间、课程名、倒计时、简单模式等绘制统一走缓存，降低重复绘制开销
+4. **混合文字渲染缓存**：新增 `render_mixed_cached`，将含 emoji 的混合文字渲染为 `QPixmap` 并按签名缓存，课程表时间、课程名、倒计时、简单模式等绘制统一走缓存，降低重复绘制开销，实测主程序运行闲时CPU从5%降至0.3%
 5. **路径解析重构（守护 / 下课 / 更新器）**：`ClassSchedule.py`、`class-over.py`、`ClassScheduleUpdater.py` 统一弃用硬编码的 `~\AppData\Local\Programs\ClassSchedule` 路径，改为基于自身 exe/脚本所在目录的 `get_base_dir()` 解析并 `os.chdir` 到该目录，支持安装到任意位置运行
 6. **守护进程提权与单实例保护**：`ClassSchedule.py` 启动时检测 `IsUserAnAdmin`，非管理员则通过 `ShellExecuteW("runas")` 提权重启；新增 `kill_other_same_name` 杀掉同名 `ClassSchedule.exe` 的其他实例，配合原有进程数检测保证单实例
 7. **class-over.py 兼容与规则过滤**：`load_flow` 先过滤 `enabled_rules` 再按规则名/首条匹配；修复命名管道句柄调用（`win32file.WriteFile` / `CloseHandle` 传入 `handle.handle`），兼容新版 pywin32

@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (QApplication, QWidget, QDialog, QFormLayout,
 from PyQt6.QtCore import Qt, QTimer, QRectF, QPoint, pyqtSignal
 from PyQt6.QtGui import (QPainter, QColor, QFont, QFontMetrics, QPainterPath,
                          QPixmap, QFontDatabase, QCursor, QScreen, QIcon,
-                         QAction, QPen, QStandardItemModel)
+                         QAction, QPen, QStandardItemModel, QPalette)
 
 VK_LBUTTON = 0x01  # 左键
 VK_RBUTTON = 0x02  # 右键
@@ -48,10 +48,6 @@ EMOJI_FONT_CACHE = {}
 _font_family_cn = None
 _font_family_emj = None
 base_dir = None
-try:
-    os.unlink(f"{base_dir}\\process_lock.lock")
-except:
-    pass
 user32 = ctypes.WinDLL("user32")
 user32.SetWindowPos.argtypes = [
     wintypes.HWND, wintypes.HWND,
@@ -86,6 +82,13 @@ print(emj_font_path)
 
 assert base_dir is not None
 os.chdir(base_dir)
+
+# 启动时清除自身的 process_lock.lock（上次主动退出留下的锁）；
+# base_dir 在此处才已确定，原代码在 base_dir=None 时执行清理属无效操作。
+try:
+    os.unlink(f"{base_dir}\\process_lock.lock")
+except:
+    pass
 
 try:
     settings = json.load(open(f"{base_dir}/settings.json", "r", encoding="utf-8"))
@@ -220,7 +223,6 @@ CLASS_OVER_EXE = os.path.join(base_dir, "class-over.exe")
 CLASS_OVER_LOCK = os.path.join(base_dir, "class-over.lock")
 SETTINGS_FILE = f"{base_dir}/settings.json"
 
-# 接收 class-over 倒计时通知的命名管道：正整数=开始倒计时，0=提前结束
 COUNTDOWN_PIPE_NAME = r"\\.\pipe\ClassScheduleCountdown"
 
 
@@ -585,6 +587,190 @@ class CourseColorDialog(QDialog):
         return colors, default
 
 
+WHITELIST_FILE_PATH = os.path.expanduser(os.path.join("~", "Documents", "sys_whitelist.txt"))
+
+
+class WhitelistEditorDialog(QDialog):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("进程清理白名单")
+        self.resize(360, 460)
+
+        layout = QVBoxLayout(self)
+
+        hint = QLabel("以下进程在课程结束清理时不会被关闭，每行一个进程名。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666666;")
+        layout.addWidget(hint)
+
+        path_label = QLabel(f"文件：{WHITELIST_FILE_PATH}")
+        path_label.setWordWrap(True)
+        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        path_label.setStyleSheet("color: #999999;")
+        layout.addWidget(path_label)
+
+        search_row = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜索进程名，匹配即高亮")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._apply_search_highlight)
+        search_row.addWidget(self.search_edit)
+        layout.addLayout(search_row)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        layout.addWidget(self.list_widget, 1)
+
+        add_row = QHBoxLayout()
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("输入进程名，如 notepad.exe")
+        self.name_edit.returnPressed.connect(self.add_name)
+        add_btn = QPushButton("添加")
+        add_btn.clicked.connect(self.add_name)
+        add_row.addWidget(self.name_edit, 1)
+        add_row.addWidget(add_btn)
+        layout.addLayout(add_row)
+
+        btn_row = QHBoxLayout()
+        del_btn = QPushButton("删除选中")
+        del_btn.clicked.connect(self.delete_selected)
+        dedup_btn = QPushButton("一键去重")
+        dedup_btn.clicked.connect(self.deduplicate)
+        sort_btn = QPushButton("排序")
+        sort_btn.clicked.connect(self.sort_names)
+        btn_row.addWidget(del_btn)
+        btn_row.addWidget(dedup_btn)
+        btn_row.addWidget(sort_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        assert save_btn is not None
+        assert cancel_btn is not None
+        save_btn.setText("保存")
+        cancel_btn.setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._load()
+
+    def _load(self):
+        names = []
+        try:
+            with open(WHITELIST_FILE_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    n = line.strip()
+                    if n:
+                        names.append(n)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            QMessageBox.warning(self, "进程清理白名单", f"读取白名单失败：\n{e}")
+        names.sort(key=self._name_sort_key)
+        self.list_widget.clear()
+        self.list_widget.addItems(names)
+        self._apply_search_highlight()
+
+    def add_name(self):
+        text = self.name_edit.text().strip()
+        if not text:
+            return
+        self.list_widget.addItem(text)
+        self.name_edit.clear()
+        self.list_widget.setCurrentRow(self.list_widget.count() - 1)
+        self._apply_search_highlight()
+
+    def delete_selected(self):
+        rows = sorted({idx.row() for idx in self.list_widget.selectedIndexes()}, reverse=True)
+        for row in rows:
+            self.list_widget.takeItem(row)
+
+    def deduplicate(self):
+        seen = set()
+        keep = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            text = item.text().strip() if item else ""
+            if text and text not in seen:
+                seen.add(text)
+                keep.append(text)
+        removed = self.list_widget.count() - len(keep)
+        self.list_widget.clear()
+        self.list_widget.addItems(keep)
+        self._apply_search_highlight()
+        if removed > 0:
+            QMessageBox.information(self, "一键去重", f"已去除 {removed} 个重复项。")
+        else:
+            QMessageBox.information(self, "一键去重", "没有重复项。")
+
+    def sort_names(self):
+        items = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is not None:
+                items.append(item.text())
+        items.sort(key=self._name_sort_key)
+        self.list_widget.clear()
+        self.list_widget.addItems(items)
+        self._apply_search_highlight()
+
+    @staticmethod
+    def _name_sort_key(name):
+        n = name.lower() if isinstance(name, str) else ""
+        first = n[0] if n else ""
+        if first.isdigit():
+            cat = 0
+        elif first.isascii() and first.isalpha():
+            cat = 1
+        elif "\u4e00" <= first <= "\u9fff":
+            cat = 2
+        else:
+            cat = 3
+        return (cat, n)
+
+    def _apply_search_highlight(self):
+        keyword = self.search_edit.text().strip().lower() if hasattr(self, "search_edit") else ""
+        default_bg = self.list_widget.palette().color(QPalette.ColorRole.Base)
+        first_match = None
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is None:
+                continue
+            if keyword and keyword in item.text().lower():
+                item.setBackground(QColor("#fff59d"))
+                if first_match is None:
+                    first_match = item
+            else:
+                item.setBackground(default_bg)
+        if first_match is not None:
+            self.list_widget.scrollToItem(first_match)
+
+    def accept(self):
+        names = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            text = item.text().strip() if item else ""
+            if text:
+                names.append(text)
+        try:
+            parent_dir = os.path.dirname(WHITELIST_FILE_PATH)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with open(WHITELIST_FILE_PATH, "w", encoding="utf-8") as f:
+                for n in names:
+                    f.write(n + "\n")
+        except Exception as e:
+            QMessageBox.critical(self, "进程清理白名单", f"保存失败：\n{e}")
+            return
+        super().accept()
+
+
 class SettingsDialog(QDialog):
     class_list_ready = pyqtSignal(list)
     _LOADING_ITEM = "加载中..."
@@ -654,6 +840,8 @@ class SettingsDialog(QDialog):
         self.custom_rules = copy.deepcopy(raw_rules) if isinstance(raw_rules, list) else []
         self.edit_trigger_btn = QPushButton("编辑触发器规则")
         self.edit_trigger_btn.clicked.connect(self.edit_trigger_rules)
+        self.edit_whitelist_btn = QPushButton("编辑进程清理白名单")
+        self.edit_whitelist_btn.clicked.connect(self.edit_whitelist)
         raw_cc = data.get("course_colors")
         self.course_colors = copy.deepcopy(raw_cc) if isinstance(raw_cc, dict) else copy.deepcopy(DEFAULT_COURSE_COLORS)
         self.course_default_color = data.get("course_default_color", DEFAULT_COURSE_DEFAULT_COLOR)
@@ -667,9 +855,16 @@ class SettingsDialog(QDialog):
         self.hover_hide_check.setChecked(bool(data.get("hover_hide_enabled", True)))
         self.click_hide_check = QCheckBox("启用单击隐藏")
         self.click_hide_check.setChecked(bool(data.get("click_hide_enabled", True)))
-        form.addRow("学校", self.school_combo)
-        form.addRow("年级", self.grade_combo)
-        form.addRow("班级", self.class_combo)
+        def _section(text):
+            lbl = QLabel(text)
+            lbl.setStyleSheet(
+                "color: #9e9e9e; font-weight: bold; padding-top: 6px; padding-bottom: 1px;" # 设置灰色字体大小
+            )
+            return lbl
+
+        form.setVerticalSpacing(6)
+
+        form.addRow(_section("本地数据源"))
         file_row = QWidget()
         file_lay = QHBoxLayout(file_row)
         file_lay.setContentsMargins(0, 0, 0, 0)
@@ -681,12 +876,22 @@ class SettingsDialog(QDialog):
         file_lay.addWidget(self.browse_btn)
         form.addRow("本地课表文件", file_row)
         form.addRow("本地课表", self.edit_schedule_btn)
-        form.addRow("弹窗提醒状态", self.class_over_status)
-        form.addRow("弹窗提醒配置", self.edit_trigger_btn)
-        form.addRow("课程颜色", self.edit_course_color_btn)
+
+        form.addRow(_section("云端数据源"))
+        form.addRow("学校", self.school_combo)
+        form.addRow("年级", self.grade_combo)
+        form.addRow("班级", self.class_combo)
         form.addRow("云端数据源", self.cloud_source_check)
         form.addRow("课表数据地址", self.api_edit)
         form.addRow("自动更新源", self.update_api_edit)
+
+        form.addRow(_section("弹窗设置"))
+        form.addRow("弹窗提醒状态", self.class_over_status)
+        form.addRow("弹窗提醒配置", self.edit_trigger_btn)
+        form.addRow("进程清理白名单", self.edit_whitelist_btn)
+
+        form.addRow(_section("功能设置"))
+        form.addRow("课程颜色", self.edit_course_color_btn)
         form.addRow("鼠标悬停隐藏", self.hover_hide_check)
         form.addRow("单击隐藏", self.click_hide_check)
         form.addRow("保护器启动延迟", self.protector_start_delay)
@@ -1049,6 +1254,10 @@ class SettingsDialog(QDialog):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.custom_rules = dlg.get_rules()
 
+    def edit_whitelist(self):
+        dlg = WhitelistEditorDialog(self)
+        dlg.exec()
+
 
 WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 SCHEDULE_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -1215,6 +1424,7 @@ TRIGGER_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 DEFAULT_RULE_TEMPLATES = [
     {
         "name": "自动下课",
+        "countdown_link_schedule": 1,
         "wait_time": 30,
         "trigger_now_course": ["语文","数学","英语","物理","地理","道德与法治","生物","化学","历史","政治","道法","语文晚补","数学晚补","英语晚补","物理晚补"],
         "trigger_next_course": ["课间", "休息", "课间操", "眼操", "午休", "夕检", "社团"],
@@ -1298,6 +1508,7 @@ DEFAULT_RULE_TEMPLATES = [
     },
     {
         "name": "抢饭提醒",
+        "countdown_link_schedule": 1,
         "wait_time": 20,
         "trigger_now_course": ["语文","数学","英语","物理","地理","道德与法治","生物","化学","历史","政治","道法","语文晚补","数学晚补","英语晚补","物理晚补"],
         "trigger_next_course": ["午饭", "午餐", "午餐自由活动", "晚餐"],
@@ -1461,6 +1672,26 @@ def _serialize_trigger_button(button):
     return out
 
 
+# 倒计时与课程表联动模式：0=不联动，1=实色倒计时条，2=半透明倒计时条
+COUNTDOWN_LINK_NONE = 0
+COUNTDOWN_LINK_SOLID = 1
+COUNTDOWN_LINK_OVERLAY = 2
+COUNTDOWN_LINK_LABELS = ["不联动", "实色倒计时条", "半透明倒计时条"]
+
+
+def _trigger_countdown_link_value(value):
+    # 兼容旧版布尔值：False->不联动(0)，True->半透明(2)
+    if isinstance(value, bool):
+        return COUNTDOWN_LINK_OVERLAY if value else COUNTDOWN_LINK_NONE
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return COUNTDOWN_LINK_NONE
+    if v in (COUNTDOWN_LINK_NONE, COUNTDOWN_LINK_SOLID, COUNTDOWN_LINK_OVERLAY):
+        return v
+    return COUNTDOWN_LINK_NONE
+
+
 def _blank_trigger_node(ntype, node_id, jump_target):
     node = {
         "type": ntype,
@@ -1468,6 +1699,7 @@ def _blank_trigger_node(ntype, node_id, jump_target):
         "title_text": "",
         "title_bc": "#ffffff",
         "title_tc": "#222222",
+        "countdown_link_schedule": COUNTDOWN_LINK_NONE,
         "action": {
             "kind": "destroy",
             "seconds": 0,
@@ -1479,6 +1711,7 @@ def _blank_trigger_node(ntype, node_id, jump_target):
         node["title_text"] = "$$秒后执行提醒"
         node["title_tc"] = "#e53935"
         node["countdown"] = 10
+        node["countdown_link_schedule"] = COUNTDOWN_LINK_SOLID
         node["left"] = {
             "text": "立即执行",
             "bc": "#e53935",
@@ -1500,6 +1733,7 @@ def _blank_trigger_node(ntype, node_id, jump_target):
     else:
         node["title_text"] = "提醒结束"
         node["title_tc"] = "#2e7d32"
+        node["countdown_link_schedule"] = COUNTDOWN_LINK_SOLID
         node["btn_countdown"] = 3
         node["button"] = {
             "text": "$$s后自动关闭",
@@ -1512,16 +1746,18 @@ def _blank_trigger_node(ntype, node_id, jump_target):
     return node
 
 
-def _parse_trigger_node(ntype, raw):
+def _parse_trigger_node(ntype, raw, default_link=COUNTDOWN_LINK_NONE):
     raw = raw if isinstance(raw, dict) else {}
     title = _trigger_first_dict(raw, "title")
     win_jump = str(raw.get("jump_to", TRIGGER_JUMP_END) or TRIGGER_JUMP_END)
+    raw_link = raw.get("countdown_link_schedule", default_link)
     node = {
         "type": ntype,
         "id": str(raw.get("id", "")),
         "title_text": str(title.get("text", "")),
         "title_bc": str(title.get("bc", "#ffffff")),
         "title_tc": str(title.get("tc", "#222222")),
+        "countdown_link_schedule": _trigger_countdown_link_value(raw_link),
         "action": _parse_trigger_action(raw, win_jump),
     }
     if ntype == "two_button_tip":
@@ -1544,7 +1780,12 @@ def _serialize_trigger_node(node):
         "tc": node.get("title_tc", "#222222"),
     }
     ntype = node.get("type")
-    out = {"id": node.get("id", "")}
+    out = {
+        "id": node.get("id", ""),
+        "countdown_link_schedule": _trigger_countdown_link_value(
+            node.get("countdown_link_schedule", COUNTDOWN_LINK_NONE)
+        ),
+    }
     if ntype == "two_button_tip":
         if node.get("countdown") is not None:
             title["countdown"] = int(node["countdown"])
@@ -1600,15 +1841,15 @@ def parse_trigger_rules(raw):
         if not isinstance(entry, dict):
             continue
         page = _trigger_first_dict(entry, "main_window")
+        rule_link = _trigger_countdown_link_value(entry.get("countdown_link_schedule", COUNTDOWN_LINK_NONE))
         nodes = []
         for ntype in WINDOW_TYPES_IN_ORDER:
             raw_node = _trigger_first_dict(page, ntype)
             if raw_node:
-                nodes.append(_parse_trigger_node(ntype, raw_node))
+                nodes.append(_parse_trigger_node(ntype, raw_node, default_link=rule_link))
         rules.append({
             "name": str(entry.get("name", "新规则")),
             "enabled": entry.get("enabled", True) is not False,
-            "countdown_link_schedule": entry.get("countdown_link_schedule", False) is True,
             "wait_time": _trigger_safe_wait_time(entry.get("wait_time", 30)),
             "now_courses": _trigger_course_list(entry.get("trigger_now_course")),
             "next_courses": _trigger_course_list(entry.get("trigger_next_course")),
@@ -1626,7 +1867,6 @@ def serialize_trigger_rules(rules):
         result.append({
             "name": rule.get("name", ""),
             "enabled": bool(rule.get("enabled", True)),
-            "countdown_link_schedule": bool(rule.get("countdown_link_schedule", False)),
             "wait_time": _trigger_safe_wait_time(rule.get("wait_time", 30)),
             "trigger_now_course": _trigger_course_list(rule.get("now_courses")),
             "trigger_next_course": _trigger_course_list(rule.get("next_courses")),
@@ -1648,7 +1888,6 @@ def _blank_trigger_rule(name="新规则"):
     return {
         "name": name,
         "enabled": True,
-        "countdown_link_schedule": False,
         "wait_time": 30,
         "now_courses": [],
         "next_courses": [],
@@ -1716,7 +1955,6 @@ class NoWheelComboBox(QComboBox):
 
 
 class LoadCombo(NoWheelComboBox):
-    """下拉框弹出时发出信号，用于触发班级列表加载。"""
     popup_about_to_show = pyqtSignal()
 
     def showPopup(self):
@@ -1896,13 +2134,6 @@ class TriggerRuleDialog(QDialog):
         self.wait_time_spin.valueChanged.connect(self._on_rule_fields_changed)
         head.addRow("触发延迟 wait_time", self.wait_time_spin)
 
-        self.countdown_link_check = QCheckBox("倒计时进行时叠加显示当天课程表")
-        self.countdown_link_check.setToolTip(
-            "勾选后，本规则触发的倒计时在主进度条上会叠加显示课程表，而不是只显示倒计时条"
-        )
-        self.countdown_link_check.toggled.connect(self._on_countdown_link_changed)
-        head.addRow("倒计时与课程表联动", self.countdown_link_check)
-
         self.now_course_edit = QLineEdit()
         self.now_course_edit.setPlaceholderText("逗号分隔，如：语文,数学,英语；留空表示不限当前课程")
         self.now_course_edit.setToolTip("对应 trigger_now_course：当前节课程名称在此名单内才触发，留空表示任意课程")
@@ -1998,12 +2229,6 @@ class TriggerRuleDialog(QDialog):
         self.enabled_check.setChecked(bool(self.rule.get("enabled", True)) if self.rule else False)
         self.enabled_check.setEnabled(self.rule is not None)
         self.enabled_check.blockSignals(False)
-        self.countdown_link_check.blockSignals(True)
-        self.countdown_link_check.setChecked(
-            bool(self.rule.get("countdown_link_schedule", False)) if self.rule else False
-        )
-        self.countdown_link_check.setEnabled(self.rule is not None)
-        self.countdown_link_check.blockSignals(False)
         self.wait_time_spin.setValue(
             int(self.rule.get("wait_time", 30) or 0) if self.rule else 30
         )
@@ -2036,11 +2261,6 @@ class TriggerRuleDialog(QDialog):
         item = self.rule_list.item(self.rule_list.currentRow())
         if item is not None:
             self._apply_rule_item_color(item, self.rule)
-
-    def _on_countdown_link_changed(self, checked):
-        if self._loading or self.rule is None:
-            return
-        self.rule["countdown_link_schedule"] = bool(checked)
 
     def _on_rule_fields_changed(self, *args):
         if self._loading or self.rule is None:
@@ -2347,6 +2567,22 @@ class TriggerRuleDialog(QDialog):
         form.addRow("标题文字色", tc_edit)
         refs.update(id=id_edit, title=title_edit, bc=bc_edit, tc=tc_edit)
 
+        link_combo = NoWheelComboBox()
+        link_combo.addItems(COUNTDOWN_LINK_LABELS)
+        link_combo.setToolTip(
+            "本节点倒计时在主进度条上的显示方式：不联动=正常课程表不画条；"
+            "实色倒计时条=只画倒计时条；半透明倒计时条=课程表上叠加半透明条。"
+            "仅对带倒计时的窗口（双按钮/单按钮提示）生效。"
+        )
+        link_combo.blockSignals(True)
+        link_combo.setCurrentIndex(
+            _trigger_countdown_link_value(node.get("countdown_link_schedule", COUNTDOWN_LINK_NONE))
+        )
+        link_combo.blockSignals(False)
+        link_combo.currentIndexChanged.connect(self._on_node_link_changed)
+        form.addRow("倒计时显示方式", link_combo)
+        refs["countdown_link"] = link_combo
+
         if ntype == "two_button_tip":
             cd_row = QHBoxLayout()
             countdown_chk = QCheckBox("启用倒计时")
@@ -2419,6 +2655,11 @@ class TriggerRuleDialog(QDialog):
         id_edit.textChanged.connect(self._sync_node_header)
         title_edit.textChanged.connect(self._sync_node_header)
 
+    def _on_node_link_changed(self, index):
+        if self.node is None:
+            return
+        self.node["countdown_link_schedule"] = _trigger_countdown_link_value(index)
+
     def _save_current_node(self):
         if self.node is None or not self._refs:
             return
@@ -2428,6 +2669,9 @@ class TriggerRuleDialog(QDialog):
         node["title_text"] = refs["title"].text()
         node["title_bc"] = refs["bc"].value()
         node["title_tc"] = refs["tc"].value()
+        node["countdown_link_schedule"] = _trigger_countdown_link_value(
+            refs["countdown_link"].currentIndex()
+        )
         ntype = node["type"]
         if ntype == "two_button_tip":
             node["countdown"] = (
@@ -2668,7 +2912,7 @@ class ScheduleDisplay(QWidget):
         self.cloud_enabled = bool(settings.get("use_cloud_source", True))
         self.hover_hide_enabled = bool(settings.get("hover_hide_enabled", True))
         self.click_hide_enabled = bool(settings.get("click_hide_enabled", True))
-        self.countdown_link_schedule = False
+        self.countdown_link_schedule = COUNTDOWN_LINK_NONE
         self.use_local_schedule()
         self.running = True
         if self.cloud_enabled:
@@ -3313,7 +3557,7 @@ class ScheduleDisplay(QWidget):
                 painter.drawPixmap(cx + 1, cy + 1, shadow)
             painter.drawPixmap(cx, cy, pix)
 
-    def draw_countdown_overlay(self, painter, para):
+    def draw_countdown_overlay(self, painter, para, link=COUNTDOWN_LINK_OVERLAY):
         if not para:
             self.draw_countdown_mode(painter)
             return
@@ -3329,7 +3573,8 @@ class ScheduleDisplay(QWidget):
             bar_color = (231, 76, 60)     # 红
         fill_w = int(round(aw * frac))
         if fill_w > 0:
-            painter.fillRect(int(ax), int(ay), fill_w, int(ah), QColor(*bar_color, 170))
+            alpha = 170
+            painter.fillRect(int(ax), int(ay), fill_w, int(ah), QColor(*bar_color, alpha))
         sec_show = max(0, math.ceil(remaining - 1e-6))
         remain_txt = self.format_simple_time(sec_show)
         pix = render_mixed(remain_txt, 26, (255, 255, 255))
@@ -3393,9 +3638,6 @@ class ScheduleDisplay(QWidget):
                     rule = self._match_trigger_rule(curr_name, next_name)
                     if rule is not None:
                         self.class_over_running = True
-                        self.countdown_link_schedule = bool(
-                            rule.get("countdown_link_schedule", False)
-                        )
                         rule_name = str(rule.get("name", ""))
                         wait_time = self._rule_wait_seconds(rule)
 
@@ -3676,7 +3918,7 @@ class ScheduleDisplay(QWidget):
                         self.now_opacity = 0.3
                         self.need_change_opacity = True
                         self.mode = "simple"
-                    elif self.now_opacity == 0.3:
+                    elif self.mode == "simple":
                         self.target_opacity = 1.0
                         self.now_opacity = 1.0
                         self.need_change_opacity = True
@@ -3724,13 +3966,25 @@ class ScheduleDisplay(QWidget):
                         pass
 
     def _handle_countdown_message(self, message):
-        try:
-            seconds = int(float(str(message).strip()))
-        except (TypeError, ValueError):
+        text = str(message or "").strip()
+        if not text:
             return
+        parts = [p.strip() for p in text.split(",") if p.strip() != ""]
+        try:
+            seconds = int(float(parts[0]))
+        except (TypeError, ValueError, IndexError):
+            return
+        if len(parts) >= 2:
+            try:
+                mode = _trigger_countdown_link_value(int(float(parts[1])))
+            except (TypeError, ValueError):
+                mode = COUNTDOWN_LINK_NONE
+        else:
+            mode = COUNTDOWN_LINK_NONE
         if seconds > 0:
             self.countdown_total = seconds
             self.countdown_start_ts = time.monotonic()
+            self.countdown_link_schedule = mode
             self.countdown_restore_pending = False
             self.gradient_count = 0
             self.target_opacity = 1.0
@@ -3947,11 +4201,15 @@ class ScheduleDisplay(QWidget):
         path.addRoundedRect(QRectF(0, 0, self.win_w, self.win_h), radius, radius)
         painter.setClipPath(path)
         if self.countdown_lock or self.mode == "countdown":
-            if getattr(self, "countdown_link_schedule", False) and self.schedule_data:
+            link = getattr(self, "countdown_link_schedule", COUNTDOWN_LINK_NONE)
+            if link == COUNTDOWN_LINK_OVERLAY and self.schedule_data:
                 axis = self.draw_schedule(painter)
-                self.draw_countdown_overlay(painter, axis)
-            else:
+                self.draw_countdown_overlay(painter, axis, link)
+            elif link == COUNTDOWN_LINK_SOLID:
                 self.draw_countdown_mode(painter)
+            else:
+                axis = self.draw_schedule(painter)
+                self.draw_progress(painter, axis)
         elif self.mode == "normal":
             axis = self.draw_schedule(painter)
             self.draw_progress(painter, axis)
@@ -4026,10 +4284,12 @@ class ScheduleDisplay(QWidget):
                         self.target_opacity = 1.0
                         self.now_opacity = self.target_opacity
                         self.need_change_opacity = True
+                        if self.mode == "simple":
+                            self.mode = "normal"
                     else:
                         self.target_opacity = 0.3
                         self.now_opacity = self.target_opacity
-                        self.need_change_opacity = True    
+                        self.need_change_opacity = True
                     if self.dragging:
                         self.gradient_hide_stuck = True
                     if not cursor_in_rect and not self.dragging:
@@ -4041,6 +4301,8 @@ class ScheduleDisplay(QWidget):
                     self.target_opacity = 1.0
                     self.now_opacity = 1.0
                     self.need_change_opacity = True
+                    if self.mode == "simple":
+                        self.mode = "normal"
                 else:
                     self.target_opacity = 0.3
                     self.now_opacity = 0.3
